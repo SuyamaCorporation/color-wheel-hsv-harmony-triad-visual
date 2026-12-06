@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>カラーホイール HSV ハーモニービジュアライザ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0f0f1a; }
+  canvas { display: block; border-radius: 50%; cursor: crosshair; touch-action: none; }
+  #svCanvas { border-radius: 4px; cursor: crosshair; touch-action: none; }
+  .swatch { width: 48px; height: 48px; border-radius: 6px; border: 2px solid rgba(255,255,255,0.15); cursor: pointer; transition: transform 0.1s; }
+  .swatch:hover { transform: scale(1.1); }
+  input[type=range] { accent-color: #818cf8; }
+  .copy-btn { font-size: 10px; }
+</style>
+</head>
+<body class="min-h-screen flex flex-col items-center p-4 gap-4 text-white">
+  <h1 class="text-2xl font-bold text-indigo-300">カラーホイール HSV ハーモニービジュアライザ</h1>
+
+  <div class="flex flex-wrap gap-6 justify-center items-start">
+    <!-- Color Wheel -->
+    <div class="flex flex-col items-center gap-3">
+      <canvas id="wheelCanvas" width="300" height="300"></canvas>
+      <div class="text-gray-400 text-xs">ホイールをクリックして色を選択</div>
+    </div>
+
+    <!-- SV picker + controls -->
+    <div class="flex flex-col gap-3 w-56">
+      <div>
+        <div class="text-indigo-300 text-xs mb-1">彩度 / 明度 (SV)</div>
+        <canvas id="svCanvas" width="224" height="140"></canvas>
+      </div>
+
+      <div class="flex flex-col gap-1">
+        <label for="hueSlider" class="text-xs text-indigo-300">色相 (H): <span id="hueVal">0</span>°</label>
+        <input type="range" id="hueSlider" min="0" max="359" step="1" value="0" class="w-full">
+      </div>
+      <div class="flex flex-col gap-1">
+        <label for="satSlider" class="text-xs text-indigo-300">彩度 (S): <span id="satVal">80</span>%</label>
+        <input type="range" id="satSlider" min="0" max="100" step="1" value="80" class="w-full">
+      </div>
+      <div class="flex flex-col gap-1">
+        <label for="valSlider" class="text-xs text-indigo-300">明度 (V): <span id="valVal">90</span>%</label>
+        <input type="range" id="valSlider" min="0" max="100" step="1" value="90" class="w-full">
+      </div>
+
+      <!-- harmony selector -->
+      <div>
+        <div class="text-indigo-300 text-xs mb-1">ハーモニー</div>
+        <select id="harmonySelect" class="w-full bg-gray-800 text-white rounded px-2 py-1 text-sm border border-gray-600">
+          <option value="complement">補色 (Complementary)</option>
+          <option value="triad">三角配色 (Triad)</option>
+          <option value="analogous">類似色 (Analogous)</option>
+          <option value="tetrad">テトラード (Tetrad)</option>
+          <option value="split">スプリット補色</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- Selected + Harmony swatches -->
+  <div class="w-full max-w-2xl">
+    <div class="text-indigo-300 text-sm mb-2">選択色 + ハーモニー</div>
+    <div id="swatchRow" class="flex flex-wrap gap-3"></div>
+  </div>
+
+  <!-- Notification -->
+  <div id="copyNotice" class="fixed bottom-6 left-1/2 -translate-x-1/2 bg-indigo-700 text-white px-4 py-2 rounded-full text-sm opacity-0 transition-opacity duration-300 pointer-events-none">コピーしました</div>
+
+<script>
+function escapeHtml(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// ---- Color conversion utilities ----
+function hsvToRgb(h, s, v) {
+  s /= 100; v /= 100;
+  const i = Math.floor(h / 60) % 6;
+  const f = h / 60 - Math.floor(h / 60);
+  const p = v * (1 - s);
+  const q = v * (1 - f * s);
+  const t = v * (1 - (1 - f) * s);
+  let r, g, b;
+  switch(i) {
+    case 0: r=v; g=t; b=p; break; case 1: r=q; g=v; b=p; break;
+    case 2: r=p; g=v; b=t; break; case 3: r=p; g=q; b=v; break;
+    case 4: r=t; g=p; b=v; break; case 5: r=v; g=p; b=q; break;
+    default: r=g=b=0;
+  }
+  return [Math.round(r*255), Math.round(g*255), Math.round(b*255)];
+}
+
+function rgbToHex(r, g, b) {
+  return '#' + [r,g,b].map(x => x.toString(16).padStart(2,'0')).join('');
+}
+
+function rgbToHsl(r, g, b) {
+  r/=255; g/=255; b/=255;
+  const max = Math.max(r,g,b), min = Math.min(r,g,b);
+  let h, s, l = (max+min)/2;
+  if (max === min) { h = s = 0; }
+  else {
+    const d = max - min;
+    s = l > 0.5 ? d/(2-max-min) : d/(max+min);
+    switch(max) {
+      case r: h = ((g-b)/d + (g<b?6:0))/6; break;
+      case g: h = ((b-r)/d + 2)/6; break;
+      case b: h = ((r-g)/d + 4)/6; break;
+    }
+  }
+  return [Math.round(h*360), Math.round(s*100), Math.round(l*100)];
+}
+
+// ---- State ----
+let H = 0, S = 80, V = 90;
+
+// ---- Wheel ----
+const wheelCanvas = document.getElementById('wheelCanvas');
+const wCtx = wheelCanvas.getContext('2d');
+const WW = wheelCanvas.width, WH = wheelCanvas.height;
+const CX = WW/2, CY = WH/2;
+const RADIUS = WW/2 - 4;
+const INNER = RADIUS * 0.3;
+
+function drawWheel() {
+  const imgData = wCtx.createImageData(WW, WH);
+  const data = imgData.data;
+  for (let y = 0; y < WH; y++) {
+    for (let x = 0; x < WW; x++) {
+      const dx = x - CX, dy = y - CY;
+      const dist = Math.sqrt(dx*dx + dy*dy);
+      if (dist < INNER || dist > RADIUS) continue;
+      const angle = ((Math.atan2(dy, dx) * 180 / Math.PI) + 360) % 360;
+      const sat = ((dist - INNER) / (RADIUS - INNER)) * 100;
+      const [r, g, b] = hsvToRgb(angle, sat, V);
+      const idx = (y*WW + x)*4;
+      data[idx] = r; data[idx+1] = g; data[idx+2] = b; data[idx+3] = 255;
+    }
+  }
+  wCtx.putImageData(imgData, 0, 0);
+}
+
+function drawHarmonyMarkers() {
+  const harmony = document.getElementById('harmonySelect').value;
+  const angles = getHarmonyAngles(H, harmony);
+  const allH = [H, ...angles];
+
+  allH.forEach((hue, idx) => {
+    const satFrac = S / 100;
+    const r = INNER + satFrac * (RADIUS - INNER);
+    const a = hue * Math.PI / 180;
+    const mx = CX + Math.cos(a) * r;
+    const my = CY + Math.sin(a) * r;
+
+    wCtx.beginPath();
+    wCtx.arc(mx, my, idx === 0 ? 10 : 7, 0, Math.PI*2);
+    wCtx.strokeStyle = idx === 0 ? '#fff' : 'rgba(255,255,255,0.8)';
+    wCtx.lineWidth = idx === 0 ? 3 : 2;
+    wCtx.stroke();
+
+    const [r2,g2,b2] = hsvToRgb(hue, S, V);
+    wCtx.beginPath();
+    wCtx.arc(mx, my, idx === 0 ? 7 : 5, 0, Math.PI*2);
+    wCtx.fillStyle = rgbToHex(r2,g2,b2);
+    wCtx.fill();
+  });
+
+  // draw lines between markers
+  if (allH.length > 1) {
+    wCtx.beginPath();
+    wCtx.setLineDash([4,4]);
+    wCtx.strokeStyle = 'rgba(255,255,255,0.4)';
+    wCtx.lineWidth = 1;
+    allH.forEach((hue, idx) => {
+      const satFrac = S / 100;
+      const r2 = INNER + satFrac * (RADIUS - INNER);
+      const a = hue * Math.PI / 180;
+      const mx = CX + Math.cos(a) * r2;
+      const my = CY + Math.sin(a) * r2;
+      if (idx === 0) wCtx.moveTo(mx, my); else wCtx.lineTo(mx, my);
+    });
+    wCtx.closePath();
+    wCtx.stroke();
+    wCtx.setLineDash([]);
+  }
+}
+
+function getHarmonyAngles(h, type) {
+  switch(type) {
+    case 'complement': return [(h+180)%360];
+    case 'triad': return [(h+120)%360, (h+240)%360];
+    case 'analogous': return [(h+30)%360, (h+330)%360];
+    case 'tetrad': return [(h+90)%360, (h+180)%360, (h+270)%360];
+    case 'split': return [(h+150)%360, (h+210)%360];
+    default: return [];
+  }
+}
+
+function renderWheel() {
+  drawWheel();
+  drawHarmonyMarkers();
+}
+
+// ---- SV Canvas ----
+const svCanvas = document.getElementById('svCanvas');
+const svCtx = svCanvas.getContext('2d');
+const SVW = svCanvas.width, SVH = svCanvas.height;
+
+function drawSVCanvas() {
+  const imgData = svCtx.createImageData(SVW, SVH);
+  const data = imgData.data;
+  for (let y = 0; y < SVH; y++) {
+    for (let x = 0; x < SVW; x++) {
+      const sat = (x / SVW) * 100;
+      const val = (1 - y / SVH) * 100;
+      const [r, g, b] = hsvToRgb(H, sat, val);
+      const idx = (y*SVW + x)*4;
+      data[idx] = r; data[idx+1] = g; data[idx+2] = b; data[idx+3] = 255;
+    }
+  }
+  svCtx.putImageData(imgData, 0, 0);
+
+  // Draw crosshair
+  const cx = (S / 100) * SVW;
+  const cy = (1 - V / 100) * SVH;
+  svCtx.beginPath();
+  svCtx.arc(cx, cy, 6, 0, Math.PI*2);
+  svCtx.strokeStyle = V > 50 ? '#000' : '#fff';
+  svCtx.lineWidth = 2;
+  svCtx.stroke();
+}
+
+// ---- Swatches ----
+function updateSwatches() {
+  const harmony = document.getElementById('harmonySelect').value;
+  const harmonyAngles = getHarmonyAngles(H, harmony);
+  const harmonyNames = {
+    complement: ['選択色', '補色'],
+    triad: ['選択色', '三角①', '三角②'],
+    analogous: ['選択色', '類似+30°', '類似-30°'],
+    tetrad: ['選択色', 'テトラード①', 'テトラード②', 'テトラード③'],
+    split: ['選択色', 'スプリット①', 'スプリット②'],
+  };
+  const names = harmonyNames[harmony] || ['選択色'];
+  const allH = [H, ...harmonyAngles];
+
+  const row = document.getElementById('swatchRow');
+  row.innerHTML = '';
+
+  allH.forEach((hue, idx) => {
+    const [r, g, b] = hsvToRgb(hue, S, V);
+    const hex = rgbToHex(r, g, b);
+    const [hl, sl, ll] = rgbToHsl(r, g, b);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'flex flex-col items-center gap-1 w-24';
+
+    const sw = document.createElement('div');
+    sw.className = 'swatch w-20 h-14';
+    sw.style.background = hex;
+    sw.setAttribute('aria-label', `カラースウォッチ ${hex}`);
+
+    const lbl = document.createElement('div');
+    lbl.className = 'text-xs text-gray-300 text-center';
+    lbl.textContent = names[idx] || `ハーモニー${idx}`;
+
+    // copy buttons
+    const btnGroup = document.createElement('div');
+    btnGroup.className = 'flex flex-col gap-0.5 w-full';
+
+    [
+      ['HEX', hex],
+      ['RGB', `rgb(${r},${g},${b})`],
+      ['HSL', `hsl(${hl},${sl}%,${ll}%)`],
+    ].forEach(([label, val]) => {
+      const btn = document.createElement('button');
+      btn.className = 'copy-btn bg-gray-700 hover:bg-gray-600 text-gray-200 rounded px-1 py-0.5 w-full text-left';
+      btn.textContent = escapeHtml(label + ': ' + val);
+      btn.setAttribute('aria-label', `${label}値をコピー: ${val}`);
+      btn.addEventListener('click', () => {
+        navigator.clipboard.writeText(val).then(() => {
+          const notice = document.getElementById('copyNotice');
+          notice.style.opacity = '1';
+          setTimeout(() => { notice.style.opacity = '0'; }, 1500);
+        });
+      });
+      btnGroup.appendChild(btn);
+    });
+
+    wrap.appendChild(sw);
+    wrap.appendChild(lbl);
+    wrap.appendChild(btnGroup);
+    row.appendChild(wrap);
+  });
+}
+
+function fullRender() {
+  renderWheel();
+  drawSVCanvas();
+  updateSwatches();
+}
+
+// ---- Slider sync ----
+function syncSliders() {
+  document.getElementById('hueSlider').value = H;
+  document.getElementById('satSlider').value = S;
+  document.getElementById('valSlider').value = V;
+  document.getElementById('hueVal').textContent = Math.round(H);
+  document.getElementById('satVal').textContent = Math.round(S);
+  document.getElementById('valVal').textContent = Math.round(V);
+}
+
+document.getElementById('hueSlider').addEventListener('input', e => {
+  H = parseFloat(e.target.value);
+  document.getElementById('hueVal').textContent = Math.round(H);
+  fullRender();
+});
+document.getElementById('satSlider').addEventListener('input', e => {
+  S = parseFloat(e.target.value);
+  document.getElementById('satVal').textContent = Math.round(S);
+  fullRender();
+});
+document.getElementById('valSlider').addEventListener('input', e => {
+  V = parseFloat(e.target.value);
+  document.getElementById('valVal').textContent = Math.round(V);
+  fullRender();
+});
+document.getElementById('harmonySelect').addEventListener('change', () => { fullRender(); });
+
+// ---- Wheel click ----
+function wheelInteract(clientX, clientY) {
+  const rect = wheelCanvas.getBoundingClientRect();
+  const x = (clientX - rect.left) * (WW / rect.width);
+  const y = (clientY - rect.top) * (WH / rect.height);
+  const dx = x - CX, dy = y - CY;
+  const dist = Math.sqrt(dx*dx + dy*dy);
+  if (dist < INNER || dist > RADIUS + 5) return;
+  H = ((Math.atan2(dy, dx) * 180 / Math.PI) + 360) % 360;
+  S = Math.min(100, Math.max(0, (dist - INNER) / (RADIUS - INNER) * 100));
+  syncSliders();
+  fullRender();
+}
+
+wheelCanvas.addEventListener('mousedown', e => wheelInteract(e.clientX, e.clientY));
+wheelCanvas.addEventListener('mousemove', e => { if (e.buttons === 1) wheelInteract(e.clientX, e.clientY); });
+wheelCanvas.addEventListener('touchstart', e => { e.preventDefault(); wheelInteract(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+wheelCanvas.addEventListener('touchmove', e => { e.preventDefault(); wheelInteract(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+
+// ---- SV canvas click ----
+function svInteract(clientX, clientY) {
+  const rect = svCanvas.getBoundingClientRect();
+  const x = (clientX - rect.left) * (SVW / rect.width);
+  const y = (clientY - rect.top) * (SVH / rect.height);
+  S = Math.min(100, Math.max(0, x / SVW * 100));
+  V = Math.min(100, Math.max(0, (1 - y / SVH) * 100));
+  syncSliders();
+  fullRender();
+}
+
+svCanvas.addEventListener('mousedown', e => svInteract(e.clientX, e.clientY));
+svCanvas.addEventListener('mousemove', e => { if (e.buttons === 1) svInteract(e.clientX, e.clientY); });
+svCanvas.addEventListener('touchstart', e => { e.preventDefault(); svInteract(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+svCanvas.addEventListener('touchmove', e => { e.preventDefault(); svInteract(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+
+// Initial render
+syncSliders();
+fullRender();
+</script>
+</body>
+</html>
